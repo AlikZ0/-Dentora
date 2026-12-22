@@ -96,7 +96,7 @@ test('creates a client, a work and an x-ray, and keeps them across a reload', as
   await page.locator('#workTitle').fill('Лечение кариеса')
   await page.locator('#workDescription').fill('Зуб 36')
   await page.locator('.panel').getByRole('button', { name: 'Сохранить' }).click()
-  await expect(page.getByText('Лечение кариеса')).toBeVisible()
+  await expect(page.locator('.work').getByText('Лечение кариеса')).toBeVisible()
 
   // --- attach an x-ray ---
   await page.locator('.upload input[type="file"]').first().setInputFiles({
@@ -114,7 +114,7 @@ test('creates a client, a work and an x-ray, and keeps them across a reload', as
   await page.locator('.shell').waitFor({ state: 'attached' })
   await expect(page).toHaveURL(url)
   await expect(page.getByRole('heading', { name: 'Петрова Анна' })).toBeVisible()
-  await expect(page.getByText('Лечение кариеса')).toBeVisible()
+  await expect(page.locator('.work').getByText('Лечение кариеса')).toBeVisible()
   await expect(page.locator('.gallery figure')).toHaveCount(1)
 
   // --- and the dashboard counts them ---
@@ -137,7 +137,7 @@ test('export -> wipe -> import restores clients, works and file bytes', async ({
   await page.getByRole('button', { name: '+ Работа' }).click()
   await page.locator('#workTitle').fill('Профгигиена')
   await page.locator('.panel').getByRole('button', { name: 'Сохранить' }).click()
-  await expect(page.getByText('Профгигиена')).toBeVisible()
+  await expect(page.locator('.work').getByText('Профгигиена')).toBeVisible()
 
   await page.locator('.upload input[type="file"]').first().setInputFiles({
     name: 'xray-11.png',
@@ -187,7 +187,7 @@ test('export -> wipe -> import restores clients, works and file bytes', async ({
   await page.goto('/clients')
   await page.getByText('Смирнова Мария').click()
   await expect(page.getByRole('heading', { name: 'Смирнова Мария' })).toBeVisible()
-  await expect(page.getByText('Профгигиена')).toBeVisible()
+  await expect(page.locator('.work').getByText('Профгигиена')).toBeVisible()
   await expect(page.locator('.gallery figure')).toHaveCount(1)
 
   const restoredSize = await page.evaluate(async () => {
@@ -402,4 +402,55 @@ test('a cancelled save does not count as a backup', async ({ page }) => {
   await expect(page.getByText(/backup не создан/)).toBeVisible()
   await expect(dialog).toBeVisible()
   await expect(page.getByText('Сегодня backup ещё не создавался')).toBeVisible()
+})
+
+test('prints a clean client sheet without the interface or the notes', async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = window as unknown as { printed: number }
+    host.printed = 0
+    window.print = () => {
+      host.printed += 1
+    }
+  })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.goto('/clients/new')
+  await page.locator('#lastName').fill('Печатнов')
+  await page.locator('#firstName').fill('Алекс')
+  await page.locator('#phone').fill('+79001112233')
+  await page.locator('#notes').fill('СЕКРЕТ клиента')
+  await page.getByRole('button', { name: 'Сохранить' }).click()
+
+  await page.getByRole('button', { name: '+ Визит' }).click()
+  await page.locator('#visitDay').fill('2099-03-05')
+  await page.locator('#visitNotes').fill('СЕКРЕТ визита')
+  await page.getByRole('dialog').getByRole('button', { name: 'Сохранить' }).click()
+  await expect(page.locator('.visit')).toHaveCount(1)
+
+  await page.getByRole('button', { name: '+ Работа' }).click()
+  await page.locator('#workTitle').fill('Лечение кариеса')
+  await page.locator('#workDescription').fill('Зуб 36')
+  await page.locator('#workNotes').fill('СЕКРЕТ работы')
+  await page.getByRole('dialog').getByRole('button', { name: 'Сохранить' }).click()
+  await expect(page.locator('.work')).toHaveCount(1)
+
+  const sheet = page.locator('.print-sheet')
+  await expect(sheet).toBeHidden()
+  await page.getByRole('button', { name: 'Печать' }).click()
+  expect(await page.evaluate(() => (window as unknown as { printed: number }).printed)).toBe(1)
+
+  await page.emulateMedia({ media: 'print', colorScheme: 'dark' })
+  await expect(sheet).toBeVisible()
+  await expect(sheet).toContainText('Печатнов Алекс')
+  await expect(sheet).toContainText('5 марта 2099, четверг, 10:00')
+  await expect(sheet).toContainText('Зуб 36')
+  await expect(sheet).not.toContainText('СЕКРЕТ')
+  await expect(page.locator('button:visible, nav:visible, .toast:visible')).toHaveCount(0)
+  if (process.env.PRINT_SHOT) await page.screenshot({ path: process.env.PRINT_SHOT })
+
+  // Other pages still print normally after the sheet has been left behind.
+  await page.emulateMedia({ media: 'screen' })
+  await page.getByRole('link', { name: 'Клиенты' }).first().click()
+  await page.waitForURL(/clients$/)
+  await page.emulateMedia({ media: 'print' })
+  await expect(page.getByRole('heading', { name: 'Клиенты' })).toBeVisible()
 })

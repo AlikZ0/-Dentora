@@ -14,6 +14,7 @@ import { formatDate, formatDateLong } from '~/utils/datetime'
 import { formatBytes, fullName } from '~/utils/format'
 import AppButton from '~/components/AppButton.vue'
 import AppModal from '~/components/AppModal.vue'
+import ClientPrintSheet from '~/components/ClientPrintSheet.vue'
 import EmptyState from '~/components/EmptyState.vue'
 import FilePicker from '~/components/FilePicker.vue'
 import FileThumb from '~/components/FileThumb.vue'
@@ -294,6 +295,11 @@ function openViewer(file: StoredFile): void {
 
 // ---- client ---------------------------------------------------------------
 
+/** Prints `ClientPrintSheet` alone; its stylesheet hides the app around it. */
+function printClient(): void {
+  window.print()
+}
+
 async function deleteClient(): Promise<void> {
   if (!client.value) return
   // Kept for the undo, which runs after this page has been left.
@@ -352,11 +358,14 @@ onMounted(load)
           <h1>{{ fullName(client) }}</h1>
           <p class="page-subtitle">Прибытие: {{ formatDateLong(client.arrivalDate) }}</p>
         </div>
-        <div class="row">
+        <div class="row row-wrap">
+          <AppButton size="sm" @click="printClient">Печать</AppButton>
           <AppButton size="sm" @click="navigateTo(`/clients/${client.id}/edit`)">Изменить</AppButton>
           <AppButton size="sm" variant="ghost" @click="deleteClient">Удалить</AppButton>
         </div>
       </header>
+
+      <ClientPrintSheet :client="client" :visits="upcomingVisits" :works="works" />
 
       <!-- Basic information -->
       <section class="card">
