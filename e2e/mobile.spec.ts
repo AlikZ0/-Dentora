@@ -202,7 +202,7 @@ test('works with the network switched off after the first load', async ({ page, 
   await page.getByRole('button', { name: '+ Работа' }).click()
   await page.locator('#workTitle').fill('Работа без интернета')
   await page.locator('.panel').getByRole('button', { name: 'Сохранить' }).click()
-  await expect(page.getByText('Работа без интернета')).toBeVisible()
+  await expect(page.locator('.work').getByText('Работа без интернета')).toBeVisible()
 
   await page.locator('.upload input[type="file"]').first().setInputFiles({
     name: 'offline.png',
@@ -218,7 +218,7 @@ test('works with the network switched off after the first load', async ({ page, 
   // Reload again, still offline - everything survives.
   await page.reload()
   await page.locator('.shell').waitFor({ state: 'attached' })
-  await expect(page.getByText('Работа без интернета')).toBeVisible()
+  await expect(page.locator('.work').getByText('Работа без интернета')).toBeVisible()
   await expect(page.locator('.gallery figure')).toHaveCount(1)
 
   // Navigating to a route that was never visited must also work offline.
