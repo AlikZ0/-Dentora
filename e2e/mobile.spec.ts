@@ -435,3 +435,68 @@ test('downloads the PDF when the device cannot share files', async ({ page }) =>
   await page.getByRole('button', { name: 'Отправить' }).click({ timeout: 30_000 })
   expect((await download).suggestedFilename()).toMatch(/^Отправкин_Алекс_.*\.pdf$/)
 })
+
+test('the full card contains the photo itself, in its own proportions', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'canShare', { value: () => false })
+  })
+  await clientWithHistory(page, 0)
+  const photo = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 3000
+    canvas.height = 1500
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#ff0000'
+    ctx.fillRect(0, 0, 3000, 1500)
+    return canvas.toDataURL('image/png').split(',')[1]!
+  })
+  await page.locator('.upload input[type="file"]').first().setInputFiles({
+    name: 'photo.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(photo, 'base64'),
+  })
+  await expect(page.locator('.gallery .thumb-open')).toHaveCount(1)
+
+  for (const [variant, expected] of [
+    ['Для клиента', false],
+    ['Полная карточка', true],
+  ] as const) {
+    await page.getByRole('button', { name: 'Поделиться' }).click()
+    await page.getByRole('button', { name: variant }).click()
+    const download = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Отправить' }).click({ timeout: 30_000 })
+    const { readFileSync, copyFileSync } = await import('node:fs')
+    const path = await (await download).path()
+    if (expected && process.env.PDF_DIR) copyFileSync(path, `${process.env.PDF_DIR}/photo.pdf`)
+    const jpegs = readFileSync(path)
+      .toString('latin1')
+      .split('stream\n')
+      .filter((part) => part.startsWith('\xff\xd8'))
+      .map((part) => Buffer.from(part.split('\nendstream')[0]!, 'latin1').toString('base64'))
+
+    // The bounding box of the red pixels on the page.
+    const box = await page.evaluate(async (data) => {
+      const image = new Image()
+      image.src = `data:image/jpeg;base64,${data}`
+      await image.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = image.width
+      canvas.height = image.height
+      const ctx = canvas.getContext('2d')!
+      ctx.drawImage(image, 0, 0)
+      const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+      let [left, top, right, bottom] = [canvas.width, canvas.height, 0, 0]
+      for (let i = 0; i < px.length; i += 4) {
+        if (px[i]! < 200 || px[i + 1]! > 60) continue
+        const x = (i / 4) % canvas.width
+        const y = Math.floor(i / 4 / canvas.width)
+        ;[left, top] = [Math.min(left, x), Math.min(top, y)]
+        ;[right, bottom] = [Math.max(right, x), Math.max(bottom, y)]
+      }
+      return right ? { width: right - left, height: bottom - top } : null
+    }, jpegs[0]!)
+
+    if (!expected) expect(box).toBeNull()
+    else expect(box!.width / box!.height).toBeCloseTo(2, 1)
+  }
+})

@@ -66,6 +66,8 @@ export async function renderPdf(sheet: HTMLElement, fileName: string): Promise<F
 
   try {
     await document.fonts?.ready
+    // Heights are only known once every picture has been decoded.
+    await Promise.all([...host.querySelectorAll('img')].map((image) => image.decode()))
     const origin = host.getBoundingClientRect().top
     const blocks = [...host.querySelectorAll<HTMLElement>('[data-block]')].map((element) => {
       const rect = element.getBoundingClientRect()

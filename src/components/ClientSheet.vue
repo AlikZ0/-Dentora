@@ -2,6 +2,7 @@
 import type { Appointment, Client, StoredFile, Work } from '~/types/models'
 import { APPOINTMENT_STATUS_LABELS } from '~/types/models'
 import { KIND_LABELS } from '~/services/files/attachments'
+import type { SheetPhoto } from '~/services/pdf/photos'
 import { formatDateLong, todayIso } from '~/utils/datetime'
 import { fullName } from '~/utils/format'
 import { formatTime, formatVisitDay } from '~/utils/schedule'
@@ -10,7 +11,7 @@ import { formatTime, formatVisitDay } from '~/utils/schedule'
  * The paper version of a client card, shared by printing and by the PDF.
  *
  * By default it is the sheet handed to the client, so the doctor's notes stay
- * out. `full` is the doctor's own copy: notes, past visits and the file list.
+ * out. `full` is the doctor's own copy: notes, past visits, photos and the file list.
  * Every `data-block` element is a unit the PDF never splits across pages.
  */
 defineProps<{
@@ -20,6 +21,7 @@ defineProps<{
   full?: boolean
   pastVisits?: Appointment[]
   files?: StoredFile[]
+  photos?: SheetPhoto[]
 }>()
 </script>
 
@@ -65,6 +67,16 @@ defineProps<{
       </ul>
     </section>
 
+    <section v-if="full && photos?.length">
+      <h2 data-block data-keep>Фотографии и снимки</h2>
+      <figure v-for="photo in photos" :key="photo.file.id" data-block>
+        <img :src="photo.src" :alt="photo.file.name" />
+        <figcaption>
+          {{ KIND_LABELS[photo.file.kind] }}, {{ formatDateLong(photo.file.createdAt) }}
+        </figcaption>
+      </figure>
+    </section>
+
     <section v-if="full && files?.length">
       <h2 data-block data-keep>Файлы</h2>
       <ul>
@@ -99,5 +111,9 @@ h2 {
 ul { list-style: none; padding: 0; }
 li { padding: 4pt 0; break-inside: avoid; }
 .pre { white-space: pre-wrap; }
+figure { padding: 6pt 0; text-align: center; break-inside: avoid; }
+/* Only maximums: the picture keeps its own proportions. */
+img { display: inline-block; max-width: 100%; max-height: 420px; width: auto; height: auto; }
+figcaption { font-size: 10pt; color: #555; }
 .printed { margin-top: 20pt; font-size: 9pt; color: #555; }
 </style>

@@ -2,8 +2,10 @@
 import { nextTick, ref, watch } from 'vue'
 import type { Appointment, Client, StoredFile, Work } from '~/types/models'
 import { useToasts } from '~/composables/useToasts'
+import { fileRepository } from '~/database/repositories/files'
 import { downloadFile, supportsFileShare } from '~/services/files/download'
 import { clientPdfName, renderPdf } from '~/services/pdf/clientPdf'
+import { preparePhoto, type SheetPhoto } from '~/services/pdf/photos'
 import { fullName } from '~/utils/format'
 import AppButton from './AppButton.vue'
 import AppModal from './AppModal.vue'
@@ -24,6 +26,7 @@ const full = ref(false)
 const busy = ref(false)
 const pdf = ref<File | null>(null)
 const source = ref<HTMLElement | null>(null)
+const photos = ref<SheetPhoto[]>([])
 /** Bumped on every open and close, so a late render cannot resurface. */
 let session = 0
 
@@ -33,14 +36,32 @@ watch(
     session += 1
     busy.value = false
     pdf.value = null
+    photos.value = []
   },
 )
+
+/** One at a time: x-rays are large, and a phone has little memory to spare. */
+async function loadPhotos(): Promise<SheetPhoto[]> {
+  const loaded: SheetPhoto[] = []
+  let unreadable = 0
+  for (const file of props.files.filter((f) => f.mimeType.startsWith('image/'))) {
+    const blob = await fileRepository().getBlob(file.id)
+    const src = blob && (await preparePhoto(blob))
+    if (src) loaded.push({ file, src })
+    else unreadable += 1
+  }
+  if (unreadable) {
+    toasts.warning(`Не удалось вставить снимков: ${unreadable}. В PDF есть только их названия.`)
+  }
+  return loaded
+}
 
 async function build(withNotes: boolean): Promise<void> {
   const current = session
   full.value = withNotes
   busy.value = true
   try {
+    photos.value = withNotes ? await loadPhotos() : []
     await nextTick()
     const sheet = source.value?.querySelector<HTMLElement>('.sheet')
     if (!sheet) throw new Error('sheet_missing')
@@ -94,7 +115,7 @@ async function share(): Promise<void> {
         <p class="tiny muted">Контакты, предстоящие визиты и работы. Без заметок врача.</p>
         <AppButton block @click="build(true)">Полная карточка</AppButton>
         <p class="tiny muted">
-          Всё, включая заметки врача, историю визитов и список файлов. Не отправляйте клиенту.
+          Всё, включая фотографии, заметки врача и историю визитов. Не отправляйте клиенту.
         </p>
       </template>
     </div>
@@ -107,6 +128,7 @@ async function share(): Promise<void> {
         :past-visits="pastVisits"
         :works="works"
         :files="files"
+        :photos="photos"
         :full="full"
       />
     </div>
