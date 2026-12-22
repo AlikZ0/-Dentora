@@ -340,3 +340,98 @@ test('pinch, pan, rotate and reset in the x-ray viewer', async ({ page }) => {
   await expect(page.locator('.paddle[aria-label="Следующий"]')).toBeDisabled()
   await expect(page.locator('.viewer-count')).toHaveText('2 / 2')
 })
+
+async function clientWithHistory(page: import('@playwright/test').Page, works: number) {
+  await page.goto('/clients/new')
+  await page.locator('#lastName').fill('Отправкин')
+  await page.locator('#firstName').fill('Алекс')
+  await page.locator('#notes').fill('СЕКРЕТ врача')
+  await page.getByRole('button', { name: 'Сохранить' }).click()
+  await page.waitForURL(/clients\/[0-9a-f-]{36}$/)
+  for (let i = 0; i < works; i++) {
+    await page.getByRole('button', { name: '+ Работа' }).click()
+    await page.locator('#workTitle').fill(`Работа номер ${i + 1}`)
+    await page.locator('#workDescription').fill('Подробное описание\n'.repeat(12))
+    await page.getByRole('dialog').getByRole('button', { name: 'Сохранить' }).click()
+    await expect(page.locator('.work')).toHaveCount(i + 1)
+  }
+}
+
+test('the installed app shares a multi-page PDF, even offline', async ({ page, context }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'standalone', { value: true })
+    Object.defineProperty(navigator, 'canShare', { value: () => true })
+    Object.defineProperty(navigator, 'share', {
+      value: async ({ files }: { files: File[] }) => {
+        const file = files[0]!
+        const data = new Uint8Array(await file.arrayBuffer())
+        let binary = ''
+        for (const byte of data) binary += String.fromCharCode(byte)
+        Object.assign(window, { shared: { name: file.name, type: file.type, data: btoa(binary) } })
+      },
+    })
+  })
+  await page.goto('/')
+  await page.evaluate(() => navigator.serviceWorker.ready)
+  await clientWithHistory(page, 5)
+  await context.setOffline(true)
+
+  await expect(page.getByRole('button', { name: 'Печать' })).toHaveCount(0)
+  for (const variant of ['Для клиента', 'Полная карточка']) {
+    await page.getByRole('button', { name: 'Поделиться' }).click()
+    await page.getByRole('button', { name: variant }).click()
+    await page.getByRole('button', { name: 'Отправить' }).click({ timeout: 30_000 })
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const shared = await page.evaluate(
+      () => (window as unknown as { shared: { name: string; type: string; data: string } }).shared,
+    )
+    expect(shared.name).toMatch(/^Отправкин_Алекс_\d{4}-\d{2}-\d{2}\.pdf$/)
+    expect(shared.type).toBe('application/pdf')
+    const bytes = Buffer.from(shared.data, 'base64')
+    expect(bytes.subarray(0, 5).toString()).toBe('%PDF-')
+    expect(bytes.toString('latin1').match(/\/Type \/Page\b/g)!.length).toBeGreaterThan(1)
+    if (process.env.PDF_DIR) {
+      const { writeFileSync } = await import('node:fs')
+      writeFileSync(`${process.env.PDF_DIR}/${variant === 'Для клиента' ? 'client' : 'full'}.pdf`, bytes)
+    }
+    // Every page is a JPEG; none of them may come out blank.
+    const jpegs = bytes
+      .toString('latin1')
+      .split('stream\n')
+      .filter((part) => part.startsWith('\xff\xd8'))
+      .map((part) => Buffer.from(part.split('\nendstream')[0]!, 'latin1').toString('base64'))
+    const ink = await page.evaluate(async (images) => {
+      return Promise.all(
+        images.map(async (data) => {
+          const image = new Image()
+          image.src = `data:image/jpeg;base64,${data}`
+          await image.decode()
+          const canvas = document.createElement('canvas')
+          canvas.width = image.width
+          canvas.height = image.height
+          const ctx = canvas.getContext('2d')!
+          ctx.drawImage(image, 0, 0)
+          const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+          let dark = 0
+          for (let i = 0; i < pixels.length; i += 4) if (pixels[i]! < 128) dark++
+          return dark
+        }),
+      )
+    }, jpegs)
+    expect(ink.length).toBeGreaterThan(1)
+    expect(Math.min(...ink)).toBeGreaterThan(500)
+    await expect(page.locator('.pdf-host')).toHaveCount(0)
+  }
+})
+
+test('downloads the PDF when the device cannot share files', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'canShare', { value: () => false })
+  })
+  await clientWithHistory(page, 0)
+  await page.getByRole('button', { name: 'Поделиться' }).click()
+  await page.getByRole('button', { name: 'Для клиента' }).click()
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Отправить' }).click({ timeout: 30_000 })
+  expect((await download).suggestedFilename()).toMatch(/^Отправкин_Алекс_.*\.pdf$/)
+})

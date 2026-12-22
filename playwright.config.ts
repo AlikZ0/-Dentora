@@ -24,7 +24,11 @@ export default defineConfig({
     // The sandbox ships Chromium separately from Playwright's own download,
     // so point at it explicitly. Full Chromium (not the headless shell) is
     // required: the headless shell has no service-worker support.
-    launchOptions: { executablePath: CHROMIUM },
+    // UTF-8 locale: without it Chromium drops Cyrillic download names.
+    launchOptions: {
+      executablePath: CHROMIUM,
+      env: { ...(process.env as Record<string, string>), LC_ALL: 'C.UTF-8' },
+    },
     trace: 'off',
     screenshot: 'only-on-failure',
   },
