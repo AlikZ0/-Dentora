@@ -125,6 +125,7 @@ export const useAppStore = defineStore('app', () => {
   async function init(): Promise<void> {
     if (ready.value) return
     settings.value = await metaRepository().getSettings()
+    await appointmentRepository().trashVisitsWithoutClient()
     await refreshAll()
     // Ask once; browsers that ignore it simply return false.
     await requestPersistence().then((granted) => {

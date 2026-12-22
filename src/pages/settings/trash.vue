@@ -5,6 +5,7 @@ import { clientRepository } from '~/database/repositories/clients'
 import { useToasts } from '~/composables/useToasts'
 import { useConfirm } from '~/composables/useConfirm'
 import { useAppStore } from '~/stores/app'
+import { useGoogleSync } from '~/composables/useGoogleSync'
 import { formatDateTime } from '~/utils/datetime'
 import { fullName } from '~/utils/format'
 import AppButton from '~/components/AppButton.vue'
@@ -15,6 +16,7 @@ useHead({ title: 'Корзина — Dentora' })
 const toasts = useToasts()
 const { confirm } = useConfirm()
 const app = useAppStore()
+const google = useGoogleSync()
 
 const items = ref<Client[]>([])
 const loading = ref(true)
@@ -32,10 +34,11 @@ async function load(): Promise<void> {
 
 async function restore(client: Client): Promise<void> {
   try {
-    await clientRepository().restore(client.id)
+    void google.pushVisits(await clientRepository().restore(client.id))
     toasts.success('Клиент восстановлен')
     await load()
     await app.refreshCounts()
+    await app.refreshAgenda()
   } catch (error) {
     toasts.error(error, 'trash.restore')
   }
@@ -44,14 +47,14 @@ async function restore(client: Client): Promise<void> {
 async function destroy(client: Client): Promise<void> {
   const ok = await confirm({
     title: 'Удалить навсегда?',
-    message: `${fullName(client)} и все связанные работы и файлы будут удалены без возможности восстановления.`,
+    message: `${fullName(client)} и все связанные работы, визиты и файлы будут удалены без возможности восстановления.`,
     confirmLabel: 'Удалить навсегда',
     danger: true,
   })
   if (!ok) return
 
   try {
-    await clientRepository().destroy(client.id)
+    void google.pushVisits(await clientRepository().destroy(client.id))
     toasts.success('Удалено навсегда')
     await load()
     await app.refreshAll()

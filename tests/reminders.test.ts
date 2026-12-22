@@ -153,8 +153,8 @@ describe('reminder delivery', () => {
 
     expect(await reminders().check()).toBe(0)
     expect(delivered.length).toBe(0)
-    // Still marked, so it never comes back.
-    expect((await appointmentRepository().getById(visit.id))!.notifiedAt).toBeDefined()
+    // The visit went to the trash with its client.
+    expect((await appointmentRepository().getById(visit.id))!.deleted).toBe(1)
   })
 
   it('delivers several due reminders in chronological order', async () => {

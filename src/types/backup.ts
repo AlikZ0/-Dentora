@@ -71,4 +71,6 @@ export interface MergeReport {
 
 export interface ImportResult extends MergeReport {
   mode: ImportMode
+  /** Files left out of a merge because the archive holds them damaged or not at all. */
+  filesDamaged: number
 }

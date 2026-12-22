@@ -28,17 +28,20 @@ export function googleSyncConfigured(settings: AppSettings): boolean {
 
 async function syncOne(appointment: Appointment, settings: AppSettings, token: string): Promise<'pushed' | 'removed' | 'skipped'> {
   const repo = appointmentRepository()
+  // The version being sent, not the time it finished: a visit edited while the
+  // request is in flight must stay pending.
+  const syncedAt = appointment.updatedAt
   const action = planGoogleSync(appointment, startOfLocalDay())
   const client = await clientRepository().getById(appointment.clientId)
   const notify = settings.googleInvitePatient && isValidEmail(client?.email)
 
   if (action === 'skip') {
-    await repo.markGoogleSynced(appointment.id, appointment.googleEventId)
+    await repo.markGoogleSynced(appointment.id, appointment.googleEventId, syncedAt)
     return 'skipped'
   }
   if (action === 'delete') {
     await deleteEvent(token, appointment.googleEventId!, notify)
-    await repo.markGoogleSynced(appointment.id, undefined)
+    await repo.markGoogleSynced(appointment.id, undefined, syncedAt)
     return 'removed'
   }
   const body = buildGoogleEvent(appointment, client, {
@@ -47,7 +50,7 @@ async function syncOne(appointment: Appointment, settings: AppSettings, token: s
     invitePatient: settings.googleInvitePatient,
   })
   const eventId = await upsertEvent(token, body, appointment.googleEventId, notify)
-  await repo.markGoogleSynced(appointment.id, eventId)
+  await repo.markGoogleSynced(appointment.id, eventId, syncedAt)
   return 'pushed'
 }
 
@@ -55,7 +58,17 @@ async function syncOne(appointment: Appointment, settings: AppSettings, token: s
  * Syncs the given visits, or every pending one when `ids` is omitted.
  * Never throws: the caller only has to decide how loudly to report.
  */
-export async function syncToGoogle(ids?: string[]): Promise<GoogleSyncResult> {
+export function syncToGoogle(ids?: string[]): Promise<GoogleSyncResult> {
+  // One at a time: overlapping runs would each create an event for the same
+  // visit, or let a delete overtake the restore that followed it.
+  const run = queue.then(() => runSync(ids))
+  queue = run.catch(() => undefined)
+  return run
+}
+
+let queue: Promise<unknown> = Promise.resolve()
+
+async function runSync(ids?: string[]): Promise<GoogleSyncResult> {
   const result: GoogleSyncResult = { pushed: 0, removed: 0, skipped: 0, failed: 0 }
   const settings = await metaRepository().getSettings()
   if (!googleSyncConfigured(settings)) return result

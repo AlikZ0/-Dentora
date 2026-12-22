@@ -3,12 +3,15 @@ import { computed } from 'vue'
 import type { Appointment, Client } from '~/types/models'
 import { APPOINTMENT_STATUS_LABELS } from '~/types/models'
 import { fullName } from '~/utils/format'
-import { describeRelative, formatTime, localDateTimeToDate } from '~/utils/schedule'
+import { describeRelative, formatTime, formatVisitDay, localDateTimeToDate } from '~/utils/schedule'
 
 const props = defineProps<{
   appointment: Appointment
   client?: Client
-  /** Hide the client name when the list is already scoped to one client. */
+  /**
+   * For a list scoped to one client: shows the day in place of the name, since
+   * such a list has no day headings.
+   */
   hideClient?: boolean
 }>()
 
@@ -38,7 +41,7 @@ const soon = computed(
           {{ fullName(client) }}
         </NuxtLink>
         <span v-else-if="!hideClient" class="who faint">Клиент удалён</span>
-        <span v-else class="who truncate">{{ appointment.title }}</span>
+        <span v-else class="who truncate">{{ formatVisitDay(appointment.at) }}</span>
 
         <span v-if="appointment.status !== 'scheduled'" class="badge">
           {{ APPOINTMENT_STATUS_LABELS[appointment.status] }}
@@ -46,7 +49,7 @@ const soon = computed(
       </div>
 
       <p class="meta">
-        <template v-if="!hideClient">{{ appointment.title }} · </template>
+        {{ appointment.title }} ·
         {{ appointment.durationMinutes }} мин
         <template v-if="soon"> · {{ describeRelative(appointment.at) }}</template>
       </p>

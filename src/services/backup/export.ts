@@ -9,12 +9,11 @@ import { currentDatabaseVersion, db, type DentoraDatabase } from '~/database/db'
 import { createFileRepository } from '~/database/repositories/files'
 import { createClientRepository } from '~/database/repositories/clients'
 import { createWorkRepository } from '~/database/repositories/works'
-import { createMetaRepository } from '~/database/repositories/meta'
 import { createAppointmentRepository } from '~/database/repositories/appointments'
 import { createZip, type ZipEntryInput } from './zip'
 import { DATABASE_PATH, MANIFEST_PATH, backupFileName, filePathFor } from './paths'
 import { encryptBlob } from '~/services/encryption/crypto'
-import { backupTimestamp, nowIso } from '~/utils/datetime'
+import { backupTimestamp } from '~/utils/datetime'
 import { AppError } from '~/utils/errors'
 import { logger } from '~/utils/logger'
 
@@ -65,13 +64,15 @@ export interface ExportResult {
  * `manifest.json` and `database.json` are written first on purpose: the
  * import preview can then read them and stop, without streaming past a
  * gigabyte of x-rays.
+ *
+ * This only builds the file. The caller records the export once the file has
+ * really been saved, so a cancelled save never counts as a backup.
  */
 export async function exportBackup(options: ExportOptions = {}): Promise<ExportResult> {
   const database = options.database ?? db()
   const clients = createClientRepository(database)
   const works = createWorkRepository(database)
   const files = createFileRepository(database)
-  const meta = createMetaRepository(database)
   const appointments = createAppointmentRepository(database)
 
   const report = (stage: ExportStage, ratio: number | null, label: string) =>
@@ -162,7 +163,6 @@ export async function exportBackup(options: ExportOptions = {}): Promise<ExportR
   report('finalising', 1, 'Готовим файл…')
 
   const fileName = backupFileName(backupTimestamp(options.now ?? new Date()), encrypted)
-  await meta.recordExport(archive.size, nowIso())
 
   if (missingBlobs > 0) {
     logger.warn('backup.export', `${missingBlobs} file record(s) had no stored bytes`)

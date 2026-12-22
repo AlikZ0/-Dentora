@@ -314,3 +314,29 @@ test('a stray tap beside a destructive confirmation does not abandon it', async 
   await expect(page.locator('.panel')).toHaveCount(0)
   expect(await page.evaluate(() => document.body.style.overflow)).toBe('')
 })
+
+test('the client card shows the day of each visit, and deleting the client clears the schedule', async ({
+  page,
+}) => {
+  await page.goto('/clients/new')
+  await page.fill('#lastName', 'Датов')
+  await page.fill('#firstName', 'Алекс')
+  await page.getByRole('button', { name: 'Сохранить' }).click()
+  await page.waitForURL(/clients\/[0-9a-f-]{36}$/)
+
+  await page.getByRole('button', { name: '+ Визит' }).click()
+  await page.fill('#visitDay', '2099-03-05')
+  await page.getByRole('dialog').getByRole('button', { name: 'Сохранить' }).click()
+  await expect(page.locator('.visit .who')).toHaveText('5 марта 2099, четверг')
+
+  await page.getByRole('button', { name: 'Удалить', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Удалить' }).click()
+  await page.waitForURL(/clients$/)
+  await page.getByRole('link', { name: 'Визиты' }).first().click()
+  await expect(page.getByText('Визитов пока нет')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Отменить' }).click()
+  await expect(page.getByText('Клиент восстановлен')).toBeVisible()
+  await page.goto('/schedule')
+  await expect(page.locator('.visit .who')).toHaveText('Датов Алекс')
+})

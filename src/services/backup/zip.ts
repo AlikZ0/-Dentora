@@ -1,12 +1,12 @@
-import { Unzip, UnzipInflate, Zip, ZipDeflate, ZipPassThrough } from 'fflate'
+import { inflateSync, Zip, ZipDeflate, ZipPassThrough } from 'fflate'
 import { AppError } from '~/utils/errors'
 
 /**
- * Thin streaming wrapper around fflate.
+ * Thin wrapper around fflate.
  *
- * Both directions are chunked. A 1.4 GB backup is never held in a single
+ * Neither direction loads the whole archive. A 1.4 GB backup is never held in a single
  * ArrayBuffer: on write we flush into intermediate Blobs (which browsers can
- * spill to disk), on read we hand each entry to the caller as it arrives.
+ * spill to disk), on read we slice out one entry at a time.
  */
 
 /** Bytes accumulated in JS memory before being folded into a Blob. */
@@ -37,22 +37,27 @@ function toUint8(data: Uint8Array | string): Uint8Array {
 }
 
 async function* iterateBlob(blob: Blob): AsyncGenerator<Uint8Array> {
+  let offset = 0
   if (typeof blob.stream === 'function') {
     const reader = blob.stream().getReader()
     try {
       for (;;) {
         const { done, value } = await reader.read()
         if (done) break
-        if (value) yield value as Uint8Array
+        if (value) {
+          offset += value.length
+          yield value as Uint8Array
+        }
       }
       return
     } catch {
-      // Fall through to the slicing path (older iOS Safari).
+      // Fall through to the slicing path (older iOS Safari), continuing from
+      // where the stream broke off so no bytes are written twice.
     } finally {
       reader.releaseLock?.()
     }
   }
-  for (let offset = 0; offset < blob.size; offset += READ_CHUNK) {
+  for (; offset < blob.size; offset += READ_CHUNK) {
     yield new Uint8Array(await blob.slice(offset, offset + READ_CHUNK).arrayBuffer())
   }
 }
@@ -163,10 +168,149 @@ export type ZipEntryHandler = (entry: ZipEntryOutput) => void | Promise<void>
 /** Signals `readZip` to stop early; not an error. */
 export const STOP_READING = Symbol('stop-reading')
 
+const EOCD_SIGNATURE = 0x06054b50
+const CENTRAL_SIGNATURE = 0x02014b50
+const LOCAL_SIGNATURE = 0x04034b50
+const EOCD_SIZE = 22
+const MAX_COMMENT = 0xffff
+const FOUR_GB = 2 ** 32
+
+interface DirectoryEntry {
+  path: string
+  method: number
+  encrypted: boolean
+  crc: number
+  compressedSize: number
+  size: number
+  /** Where the entry's local header starts. */
+  offset: number
+}
+
+async function readBytes(archive: Blob, start: number, end: number): Promise<Uint8Array> {
+  return new Uint8Array(await archive.slice(start, end).arrayBuffer())
+}
+
+function viewOf(bytes: Uint8Array): DataView {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+}
+
+function unreadable(technical: string): AppError {
+  return new AppError(
+    'Не удалось прочитать архив. Файл повреждён, скачан не полностью или это не backup-архив.',
+    'zip_read_failed',
+    technical,
+  )
+}
+
 /**
- * Streams a ZIP archive, invoking `handler` once per entry with the entry's
- * complete bytes. Entries the caller does not want can be skipped via
- * `shouldRead`, in which case their bytes are discarded as they stream past.
+ * Reads the archive's table of contents, which sits at its very end.
+ *
+ * The sizes have to come from here. Our writer streams, so local headers carry
+ * no sizes, and a reader walking the archive front to back can only guess where
+ * an entry ends by looking for the next ZIP signature. Those four bytes also
+ * occur by chance inside x-rays, which used to cut files short on import.
+ */
+async function readDirectory(archive: Blob): Promise<DirectoryEntry[]> {
+  const tailStart = Math.max(0, archive.size - EOCD_SIZE - MAX_COMMENT)
+  const tail = await readBytes(archive, tailStart, archive.size)
+  const tailView = viewOf(tail)
+
+  let eocd = -1
+  for (let i = tail.length - EOCD_SIZE; i >= 0; i--) {
+    if (
+      tailView.getUint32(i, true) === EOCD_SIGNATURE &&
+      i + EOCD_SIZE + tailView.getUint16(i + 20, true) === tail.length
+    ) {
+      eocd = i
+      break
+    }
+  }
+  if (eocd < 0) throw unreadable('no_end_of_central_directory')
+
+  const directorySize = tailView.getUint32(eocd + 12, true)
+  // Derived from the position rather than read from the record: the stored
+  // 32-bit offset wraps around once an archive outgrows 4 GB.
+  const directoryStart = tailStart + eocd - directorySize
+  if (directoryStart < 0) throw unreadable('bad_directory_size')
+
+  const directory = await readBytes(archive, directoryStart, directoryStart + directorySize)
+  const view = viewOf(directory)
+  const entries: DirectoryEntry[] = []
+  let position = 0
+  let previousOffset = -1
+
+  while (position < directory.length) {
+    if (position + 46 > directory.length || view.getUint32(position, true) !== CENTRAL_SIGNATURE) {
+      throw unreadable('bad_central_directory')
+    }
+    const nameLength = view.getUint16(position + 28, true)
+    const extraLength = view.getUint16(position + 30, true)
+    const commentLength = view.getUint16(position + 32, true)
+
+    let offset = view.getUint32(position + 42, true)
+    // Entries are listed in the order they were written, so an offset going
+    // backwards in a >4 GB archive means the 32-bit field wrapped.
+    if (archive.size > FOUR_GB) while (offset <= previousOffset) offset += FOUR_GB
+    previousOffset = offset
+
+    entries.push({
+      path: decodeText(directory.subarray(position + 46, position + 46 + nameLength)),
+      encrypted: (view.getUint16(position + 8, true) & 1) === 1,
+      method: view.getUint16(position + 10, true),
+      crc: view.getUint32(position + 16, true),
+      compressedSize: view.getUint32(position + 20, true),
+      size: view.getUint32(position + 24, true),
+      offset,
+    })
+    position += 46 + nameLength + extraLength + commentLength
+  }
+  return entries
+}
+
+let crcTable: Uint32Array | null = null
+
+function crc32(bytes: Uint8Array): number {
+  if (!crcTable) {
+    crcTable = new Uint32Array(256)
+    for (let n = 0; n < 256; n++) {
+      let c = n
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+      crcTable[n] = c >>> 0
+    }
+  }
+  let crc = 0xffffffff
+  for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]!) & 0xff]! ^ (crc >>> 8)
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+/** The entry's bytes, or `null` when they do not match the recorded checksum. */
+async function readEntry(archive: Blob, entry: DirectoryEntry): Promise<Uint8Array | null> {
+  const header = await readBytes(archive, entry.offset, entry.offset + 30)
+  if (header.length < 30 || entry.encrypted) return null
+  const view = viewOf(header)
+  if (view.getUint32(0, true) !== LOCAL_SIGNATURE) return null
+
+  const start = entry.offset + 30 + view.getUint16(26, true) + view.getUint16(28, true)
+  let bytes = await readBytes(archive, start, start + entry.compressedSize)
+  if (entry.method === 8) {
+    try {
+      bytes = inflateSync(bytes)
+    } catch {
+      return null
+    }
+  } else if (entry.method !== 0) {
+    return null
+  }
+  return bytes.length === entry.size && crc32(bytes) === entry.crc ? bytes : null
+}
+
+/**
+ * Reads a ZIP archive, invoking `handler` once per entry with the entry's
+ * complete, checksum-verified bytes. One entry is in memory at a time, and
+ * entries rejected by `shouldRead` are never read at all.
+ *
+ * A damaged entry aborts the read unless `onDamaged` is given, in which case
+ * it is reported there and skipped.
  *
  * Throw `STOP_READING` from `handler` to finish early (used by preview,
  * which only needs the first two entries).
@@ -176,89 +320,29 @@ export async function readZip(
   handler: ZipEntryHandler,
   options: {
     shouldRead?: (path: string) => boolean
+    onDamaged?: (path: string) => void
     signal?: AbortSignal
-    onProgress?: (bytesRead: number, total: number) => void
   } = {},
 ): Promise<void> {
-  const pendingHandlers: Promise<void>[] = []
-  let failure: unknown = null
-  let stopped = false
-  let sawEntry = false
+  const entries = await readDirectory(archive)
+  if (!entries.length) throw new AppError('Архив пуст или имеет неизвестный формат.', 'zip_empty')
 
-  const unzip = new Unzip()
-  unzip.register(UnzipInflate)
-
-  unzip.onfile = (file) => {
-    sawEntry = true
-    const wanted = options.shouldRead ? options.shouldRead(file.name) : true
-    const chunks: Uint8Array[] = []
-
-    file.ondata = (err, data, final) => {
-      if (err) {
-        failure ||= err
-        return
-      }
-      if (wanted && data && data.length) chunks.push(data)
-      if (final && wanted) {
-        let total = 0
-        for (const c of chunks) total += c.length
-        const bytes = new Uint8Array(total)
-        let offset = 0
-        for (const c of chunks) {
-          bytes.set(c, offset)
-          offset += c.length
-        }
-        chunks.length = 0
-        // `handler` may throw synchronously, so wrap the call itself.
-        pendingHandlers.push(
-          (async () => handler({ path: file.name, bytes }))().catch((error) => {
-            if (error === STOP_READING) stopped = true
-            else failure ||= error
-          }),
-        )
-      }
-    }
-    file.start()
-  }
-
-  let read = 0
-  const total = archive.size
-  const iterator = iterateBlob(archive)
-
-  for (;;) {
+  for (const entry of entries) {
     options.signal?.throwIfAborted()
-    if (failure) break
-    if (stopped) break
+    if (options.shouldRead && !options.shouldRead(entry.path)) continue
 
-    const { done, value } = await iterator.next()
-    if (done) {
-      unzip.push(new Uint8Array(0), true)
-      break
+    const bytes = await readEntry(archive, entry)
+    if (!bytes) {
+      if (!options.onDamaged) throw unreadable('entry_checksum_mismatch')
+      options.onDamaged(entry.path)
+      continue
     }
-    read += value.length
-    unzip.push(value, false)
-    options.onProgress?.(read, total)
-    // Let queued handlers run so IndexedDB writes keep pace with parsing.
-    await Promise.all(pendingHandlers.splice(0, pendingHandlers.length))
-  }
-
-  await Promise.all(pendingHandlers)
-
-  if (failure && failure !== STOP_READING) {
-    // Errors raised by the caller's handler (validation, quota, ...) already
-    // carry a user-facing message; only fflate's own failures get wrapped.
-    if (failure instanceof AppError) throw failure
-    throw new AppError(
-      'Не удалось прочитать архив. Возможно, файл повреждён или это не backup-архив.',
-      'zip_read_failed',
-      String((failure as Error)?.message ?? failure),
-    )
-  }
-  if (!sawEntry && !stopped) {
-    throw new AppError(
-      'Архив пуст или имеет неизвестный формат.',
-      'zip_empty',
-    )
+    try {
+      await handler({ path: entry.path, bytes })
+    } catch (error) {
+      if (error === STOP_READING) return
+      throw error
+    }
   }
 }
 

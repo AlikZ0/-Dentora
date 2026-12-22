@@ -162,48 +162,93 @@ export function createClientRepository(database: DentoraDatabase = db()) {
       return rows
     },
 
-    /** Soft delete - the row stays recoverable from Settings > Корзина. */
-    async softDelete(id: Uuid): Promise<void> {
+    /**
+     * Soft delete - the row stays recoverable from Settings > Корзина.
+     * Returns the ids of the visits that went with it, so the caller can take
+     * them out of Google Calendar.
+     */
+    async softDelete(id: Uuid): Promise<Uuid[]> {
       const timestamp = nowIso()
-      await database.transaction('rw', [database.clients, database.works, database.files], async () => {
-        await database.clients.update(id, { deleted: 1, deletedAt: timestamp, updatedAt: timestamp })
-        await database.works
-          .where('clientId')
-          .equals(id)
-          .modify({ deleted: 1, deletedAt: timestamp, updatedAt: timestamp })
-        await database.files
-          .where('clientId')
-          .equals(id)
-          .modify({ deleted: 1, deletedAt: timestamp, updatedAt: timestamp })
-      })
-    },
-
-    async restore(id: Uuid): Promise<void> {
-      const timestamp = nowIso()
-      await database.transaction('rw', [database.clients, database.works, database.files], async () => {
-        await database.clients.update(id, { deleted: 0, deletedAt: undefined, updatedAt: timestamp })
-        await database.works
-          .where('clientId')
-          .equals(id)
-          .modify({ deleted: 0, deletedAt: undefined, updatedAt: timestamp })
-        await database.files
-          .where('clientId')
-          .equals(id)
-          .modify({ deleted: 0, deletedAt: undefined, updatedAt: timestamp })
-      })
-    },
-
-    /** Irreversible: drops the client, its works, its file metadata and blobs. */
-    async destroy(id: Uuid): Promise<void> {
-      await database.transaction(
+      const trashed = { deleted: 1, deletedAt: timestamp, updatedAt: timestamp } as const
+      return database.transaction(
         'rw',
-        [database.clients, database.works, database.files, database.fileBlobs],
+        [database.clients, database.works, database.files, database.appointments],
+        async () => {
+          await database.clients.update(id, trashed)
+          await database.works.where('clientId').equals(id).modify(trashed)
+          await database.files.where('clientId').equals(id).modify(trashed)
+
+          // Visits deleted one by one earlier keep their own `deletedAt`;
+          // `restore` relies on that to leave them deleted.
+          const visits = (await database.appointments.where('clientId').equals(id).toArray()).filter(
+            (a) => !a.deleted,
+          )
+          await database.appointments.bulkPut(visits.map((a) => ({ ...a, ...trashed })))
+          return visits.map((a) => a.id)
+        },
+      )
+    },
+
+    /** Undoes `softDelete`. Returns the ids of the visits that came back. */
+    async restore(id: Uuid): Promise<Uuid[]> {
+      const restored = { deleted: 0, deletedAt: undefined, updatedAt: nowIso() } as const
+      return database.transaction(
+        'rw',
+        [database.clients, database.works, database.files, database.appointments],
+        async () => {
+          const client = await database.clients.get(id)
+          await database.clients.update(id, restored)
+          await database.works.where('clientId').equals(id).modify(restored)
+          await database.files.where('clientId').equals(id).modify(restored)
+
+          const visits = (await database.appointments.where('clientId').equals(id).toArray()).filter(
+            (a) => a.deleted && a.deletedAt === client?.deletedAt,
+          )
+          await database.appointments.bulkPut(visits.map((a) => ({ ...a, ...restored })))
+          return visits.map((a) => a.id)
+        },
+      )
+    },
+
+    /**
+     * Irreversible: drops the client, its works, visits, file metadata and blobs.
+     *
+     * A visit still mirrored in Google Calendar leaves an emptied, deleted row
+     * behind: its event id is the only way to remove the event later. Returns
+     * the ids of those rows.
+     */
+    async destroy(id: Uuid): Promise<Uuid[]> {
+      return database.transaction(
+        'rw',
+        [
+          database.clients,
+          database.works,
+          database.files,
+          database.fileBlobs,
+          database.appointments,
+        ],
         async () => {
           const fileIds = await database.files.where('clientId').equals(id).primaryKeys()
           await database.fileBlobs.bulkDelete(fileIds)
           await database.files.where('clientId').equals(id).delete()
           await database.works.where('clientId').equals(id).delete()
           await database.clients.delete(id)
+
+          const timestamp = nowIso()
+          const visits = await database.appointments.where('clientId').equals(id).toArray()
+          const mirrored = visits.filter((a) => a.googleEventId)
+          await database.appointments.where('clientId').equals(id).delete()
+          await database.appointments.bulkPut(
+            mirrored.map((a) => ({
+              ...a,
+              title: 'Визит',
+              notes: '',
+              deleted: 1 as const,
+              deletedAt: a.deletedAt ?? timestamp,
+              updatedAt: timestamp,
+            })),
+          )
+          return mirrored.map((a) => a.id)
         },
       )
     },

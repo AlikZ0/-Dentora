@@ -76,6 +76,18 @@ describe('buildGoogleEvent', () => {
     expect(noEmail.attendees).toBeUndefined()
   })
 
+  it('keeps the phone and visit notes out of an event the patient is invited to', () => {
+    const secret = visit({ notes: 'Гепатит, двойные перчатки' })
+    const invited = buildGoogleEvent(secret, client, { ...options, invitePatient: true })
+    expect(invited.attendees).toHaveLength(1)
+    expect(JSON.stringify(invited)).not.toContain('Гепатит')
+    expect(JSON.stringify(invited)).not.toContain('+7 900')
+
+    // No valid e-mail means no guest, so the doctor keeps the notes.
+    const alone = buildGoogleEvent(secret, { ...client, email: '' }, { ...options, invitePatient: true })
+    expect(alone.description).toContain('Гепатит')
+  })
+
   it('puts the phone and visit notes in the description but never the client notes', () => {
     const body = buildGoogleEvent(visit({ notes: 'Взять снимок' }), client, options)
     expect(body.description).toContain('+7 900 000-00-00')

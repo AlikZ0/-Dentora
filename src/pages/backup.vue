@@ -6,10 +6,11 @@ import { importBackup, previewBackup, isEncryptedArchive } from '~/services/back
 import type { ImportProgress } from '~/services/backup/import'
 import { isIos, saveBlob, supportsFilePicker } from '~/services/files/download'
 import { passwordStrength } from '~/services/encryption/crypto'
+import { metaRepository } from '~/database/repositories/meta'
 import { useAppStore } from '~/stores/app'
 import { useToasts } from '~/composables/useToasts'
 import { useConfirm } from '~/composables/useConfirm'
-import { formatDateTime } from '~/utils/datetime'
+import { formatDateTime, nowIso } from '~/utils/datetime'
 import { formatBytes, formatNumber } from '~/utils/format'
 import AppButton from '~/components/AppButton.vue'
 import AppField from '~/components/AppField.vue'
@@ -66,12 +67,14 @@ async function runExport(): Promise<void> {
     })
 
     if (outcome === 'cancelled') {
-      toasts.info('Сохранение отменено')
-    } else {
-      toasts.success(
-        `Backup готов: ${result.manifest.counts.clients} клиентов, ${result.manifest.counts.files} файлов, ${formatBytes(result.blob.size)}`,
-      )
+      // The dialog stays open, password included, so it can be retried.
+      toasts.warning('Сохранение отменено — backup не создан')
+      return
     }
+    await metaRepository().recordExport(result.blob.size, nowIso())
+    toasts.success(
+      `Backup готов: ${result.manifest.counts.clients} клиентов, ${result.manifest.counts.files} файлов, ${formatBytes(result.blob.size)}`,
+    )
 
     exportDialog.value = false
     resetExportDialog()
@@ -167,6 +170,12 @@ async function runImport(mode: ImportMode): Promise<void> {
         ? `База заменена: ${result.clientsAdded} клиентов, ${result.filesAdded} файлов`
         : `Объединено: +${result.clientsAdded} клиентов, +${result.worksAdded} работ, +${result.filesAdded} файлов`,
     )
+
+    if (result.filesDamaged) {
+      toasts.warning(
+        `Повреждённых файлов в backup: ${result.filesDamaged}. Они не загружены, остальное на месте.`,
+      )
+    }
 
     importDialog.value = false
     resetImport()

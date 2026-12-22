@@ -90,15 +90,14 @@ describe('export', () => {
     expect(result.blob.size).toBeGreaterThan(4096)
   })
 
-  it('records the export in backup history', async () => {
+  it('leaves backup history alone: only a saved file counts as a backup', async () => {
     await seedClient(repo, 'Петрова')
     await exportBackup({ database })
     await exportBackup({ database })
 
     const stats = await repo.meta.getBackupStats()
-    expect(stats.backupCount).toBe(2)
-    expect(stats.lastExportAt).toBeDefined()
-    expect(stats.lastBackupSize).toBeGreaterThan(0)
+    expect(stats.backupCount).toBe(0)
+    expect(stats.lastExportAt).toBeUndefined()
   })
 
   it('reports progress through every stage', async () => {
