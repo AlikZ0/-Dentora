@@ -87,16 +87,21 @@ export async function saveBlob(blob: Blob, options: SaveOptions): Promise<SaveOu
   }
 
   // 3. Universal fallback.
+  downloadFile(blob, suggestedName)
+  return 'downloaded'
+}
+
+/** A plain browser download, with no picker or share sheet in between. */
+export function downloadFile(blob: Blob, name = blob instanceof File ? blob.name : 'file'): void {
   const url = URL.createObjectURL(blob)
   try {
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = suggestedName
+    anchor.download = name
     anchor.rel = 'noopener'
     document.body.appendChild(anchor)
     anchor.click()
     anchor.remove()
-    return 'downloaded'
   } finally {
     // Safari needs the URL to outlive the click by a tick.
     setTimeout(() => URL.revokeObjectURL(url), 60_000)

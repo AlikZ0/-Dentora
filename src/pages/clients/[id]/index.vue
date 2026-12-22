@@ -15,6 +15,8 @@ import { formatBytes, fullName } from '~/utils/format'
 import AppButton from '~/components/AppButton.vue'
 import AppModal from '~/components/AppModal.vue'
 import ClientPrintSheet from '~/components/ClientPrintSheet.vue'
+import ClientShareDialog from '~/components/ClientShareDialog.vue'
+import { isStandalone } from '~/services/files/download'
 import EmptyState from '~/components/EmptyState.vue'
 import FilePicker from '~/components/FilePicker.vue'
 import FileThumb from '~/components/FileThumb.vue'
@@ -295,6 +297,9 @@ function openViewer(file: StoredFile): void {
 
 // ---- client ---------------------------------------------------------------
 
+const standalone = isStandalone()
+const shareOpen = ref(false)
+
 /** Prints `ClientPrintSheet` alone; its stylesheet hides the app around it. */
 function printClient(): void {
   window.print()
@@ -359,7 +364,9 @@ onMounted(load)
           <p class="page-subtitle">Прибытие: {{ formatDateLong(client.arrivalDate) }}</p>
         </div>
         <div class="row row-wrap">
-          <AppButton size="sm" @click="printClient">Печать</AppButton>
+          <!-- An installed app on iPhone cannot print, only share. -->
+          <AppButton v-if="!standalone" size="sm" @click="printClient">Печать</AppButton>
+          <AppButton size="sm" @click="shareOpen = true">Поделиться</AppButton>
           <AppButton size="sm" @click="navigateTo(`/clients/${client.id}/edit`)">Изменить</AppButton>
           <AppButton size="sm" variant="ghost" @click="deleteClient">Удалить</AppButton>
         </div>
@@ -564,6 +571,16 @@ onMounted(load)
         :accept="ACCEPT_ATTRIBUTE"
         multiple
         @change="onWorkFileChange"
+      />
+
+      <ClientShareDialog
+        :open="shareOpen"
+        :client="client"
+        :visits="upcomingVisits"
+        :past-visits="pastVisits"
+        :works="works"
+        :files="files"
+        @close="shareOpen = false"
       />
 
       <!-- Visit editor -->
