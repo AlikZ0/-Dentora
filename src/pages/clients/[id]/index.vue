@@ -296,11 +296,13 @@ function openViewer(file: StoredFile): void {
 
 async function deleteClient(): Promise<void> {
   if (!client.value) return
+  // Kept for the undo, which runs after this page has been left.
+  const deletedId = client.value.id
   const ok = await confirm({
     title: 'Удалить клиента?',
     message: `${fullName(client.value)} будет перемещён в корзину.`,
     details: [
-      `Вместе с ним скроются работы (${works.value.length}) и файлы (${files.value.length}).`,
+      `Вместе с ним скроются работы (${works.value.length}), файлы (${files.value.length}) и визиты (${appointments.value.length}).`,
       'Восстановить можно в разделе Настройки → Корзина.',
     ],
     confirmLabel: 'Удалить',
@@ -309,13 +311,15 @@ async function deleteClient(): Promise<void> {
   if (!ok) return
 
   try {
-    await clientRepository().softDelete(client.value.id)
+    void google.pushVisits(await clientRepository().softDelete(client.value.id))
     await app.refreshCounts()
+    await app.refreshAgenda()
     toasts.success('Клиент перемещён в корзину', {
       label: 'Отменить',
       run: async () => {
-        await clientRepository().restore(clientId.value)
+        void google.pushVisits(await clientRepository().restore(deletedId))
         await app.refreshCounts()
+        await app.refreshAgenda()
         toasts.info('Клиент восстановлен')
       },
     })

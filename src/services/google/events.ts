@@ -61,10 +61,16 @@ export function buildGoogleEvent(
   const patient = client ? fullName(client) : ''
   const summary = patient ? `${appointment.title} — ${patient}` : appointment.title
 
+  const invited = options.invitePatient && isValidEmail(client?.email) ? client!.email!.trim() : null
+
   const lines: string[] = []
   if (patient) lines.push(`Пациент: ${patient}`)
-  if (client?.phone) lines.push(`Телефон: ${client.phone}`)
-  if (appointment.notes.trim()) lines.push('', appointment.notes.trim())
+  // Google shows guests the whole description, so nothing meant for the
+  // doctor alone may be in an event the patient is invited to.
+  if (!invited) {
+    if (client?.phone) lines.push(`Телефон: ${client.phone}`)
+    if (appointment.notes.trim()) lines.push('', appointment.notes.trim())
+  }
   lines.push('', 'Создано в Dentora')
 
   const duration = appointment.durationMinutes > 0 ? appointment.durationMinutes : 30
@@ -82,8 +88,8 @@ export function buildGoogleEvent(
     extendedProperties: { private: { dentoraAppointmentId: appointment.id } },
   }
 
-  if (options.invitePatient && client && isValidEmail(client.email)) {
-    body.attendees = [{ email: client.email.trim(), displayName: patient || undefined }]
+  if (invited) {
+    body.attendees = [{ email: invited, displayName: patient || undefined }]
   }
   return body
 }

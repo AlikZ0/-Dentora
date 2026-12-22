@@ -177,6 +177,29 @@ export function createAppointmentRepository(database: DentoraDatabase = db()) {
       await table().delete(id)
     },
 
+    /**
+     * Moves visits to the trash when their client is there or no longer exists.
+     * Covers data from before visits followed their client, and old backups.
+     * The visit takes over the client's `deletedAt`, so restoring the client
+     * brings it back.
+     */
+    async trashVisitsWithoutClient(): Promise<number> {
+      return database.transaction('rw', [database.clients, database.appointments], async () => {
+        const clients = new Map((await database.clients.toArray()).map((c) => [c.id, c]))
+        const timestamp = nowIso()
+        return table()
+          .filter((a) => {
+            const client = clients.get(a.clientId)
+            return !a.deleted && (!client || Boolean(client.deleted))
+          })
+          .modify((a) => {
+            a.deleted = 1
+            a.deletedAt = clients.get(a.clientId)?.deletedAt ?? timestamp
+            a.updatedAt = timestamp
+          })
+      })
+    },
+
     /** How many scheduled visits fall on the given local day. */
     async countOnDay(day: string): Promise<number> {
       const rows = await this.onDay(day)

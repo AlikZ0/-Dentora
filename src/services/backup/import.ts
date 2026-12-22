@@ -7,7 +7,8 @@ import type {
   ImportResult,
 } from '~/types/backup'
 import type { Appointment, Client, StoredFile, Work } from '~/types/models'
-import { clearAllData, db, type DentoraDatabase } from '~/database/db'
+import { db, type DentoraDatabase } from '~/database/db'
+import { createAppointmentRepository } from '~/database/repositories/appointments'
 import { createMetaRepository } from '~/database/repositories/meta'
 import { STOP_READING, decodeText, readZip } from './zip'
 import { DATABASE_PATH, MANIFEST_PATH } from './paths'
@@ -119,15 +120,113 @@ function toStoredFile(entry: BackupFileEntry, thumbnail?: Blob): StoredFile {
   return { ...rest, thumbnail }
 }
 
+/** Bytes of one archive entry as a Blob of the right type, plus its preview. */
+async function toBlob(
+  entry: BackupFileEntry,
+  bytes: Uint8Array,
+): Promise<{ blob: Blob; thumbnail: Blob | undefined }> {
+  const blob = new Blob([bytes as BlobPart], { type: entry.mimeType || 'application/octet-stream' })
+  // Thumbnails are regenerated locally rather than shipped in the archive:
+  // they are cheap to make and would bloat every backup.
+  const thumbnail = await generateThumbnail(blob, entry.mimeType).catch(() => undefined)
+  return { blob, thumbnail }
+}
+
+/**
+ * Swaps the whole database for the backup's contents, all or nothing.
+ *
+ * File bytes are written first, next to the existing data, where nothing
+ * refers to them yet. Only when every one of them has arrived intact does a
+ * single transaction replace the rows. A damaged archive, a full disk or a
+ * closed tab therefore leaves the previous database exactly as it was.
+ */
+async function replaceAll(
+  database: DentoraDatabase,
+  zip: Blob,
+  data: BackupDatabase,
+  options: ImportOptions,
+): Promise<void> {
+  const entryByPath = new Map(data.files.map((f) => [f.path, f]))
+  const existing = new Set(await database.fileBlobs.toCollection().primaryKeys())
+  const staged: string[] = []
+  const records: StoredFile[] = []
+  let damaged = 0
+
+  try {
+    await readZip(
+      zip,
+      async ({ path, bytes }) => {
+        const entry = entryByPath.get(path)
+        if (!entry) return
+        entryByPath.delete(path)
+        const { blob, thumbnail } = await toBlob(entry, bytes)
+        if (!existing.has(entry.id)) staged.push(entry.id)
+        await database.fileBlobs.put({ id: entry.id, blob })
+        records.push(toStoredFile(entry, thumbnail))
+        options.onProgress?.({
+          stage: 'writing',
+          ratio: records.length / data.files.length,
+          label: `Импортировано файлов: ${records.length} из ${data.files.length}`,
+        })
+      },
+      {
+        shouldRead: (path) => entryByPath.has(path),
+        onDamaged: () => {
+          damaged += 1
+        },
+        signal: options.signal,
+      },
+    )
+
+    // Whatever is still in the map was damaged or is absent from the archive.
+    if (entryByPath.size) {
+      throw new AppError(
+        `В backup повреждено файлов: ${entryByPath.size}. Текущие данные не изменены. ` +
+          'Возьмите другую копию или выберите «Объединить» — тогда загрузится всё, что уцелело.',
+        'backup_damaged',
+        `damaged=${damaged} missing=${entryByPath.size - damaged}`,
+      )
+    }
+
+    await database.transaction(
+      'rw',
+      [database.clients, database.works, database.files, database.fileBlobs, database.appointments],
+      async () => {
+        await Promise.all([
+          database.clients.clear(),
+          database.works.clear(),
+          database.files.clear(),
+          database.appointments.clear(),
+        ])
+        await database.clients.bulkPut(data.clients)
+        await database.works.bulkPut(data.works)
+        await database.appointments.bulkPut(data.appointments)
+        await database.files.bulkPut(records)
+
+        const keep = new Set(records.map((r) => r.id))
+        const blobIds = await database.fileBlobs.toCollection().primaryKeys()
+        await database.fileBlobs.bulkDelete(blobIds.filter((id) => !keep.has(id)))
+      },
+    )
+  } catch (error) {
+    await database.fileBlobs.bulkDelete(staged).catch(() => undefined)
+    if (isQuotaError(error)) {
+      throw new AppError(
+        'Недостаточно места, чтобы загрузить backup. Текущие данные не изменены. Освободите место и повторите.',
+        'quota_exceeded',
+        'import_replace',
+      )
+    }
+    throw error
+  }
+}
+
 /**
  * Applies a backup to the local database.
  *
- * Both modes stream: `database.json` is validated in full (it is small), then
- * payload files are written to IndexedDB one at a time as they come off the
- * archive. Nothing accumulates.
- *
- * `replace` wipes the local rows *after* the archive has been validated, so a
- * corrupt file can never leave the user with an empty database.
+ * `replace` is all or nothing, see `replaceAll`. `merge` only ever adds or
+ * refreshes rows, so it skips files that turn out to be damaged and reports
+ * how many there were.
  */
 export async function importBackup(
   archive: Blob,
@@ -136,7 +235,7 @@ export async function importBackup(
 ): Promise<ImportResult> {
   const database = options.database ?? db()
   const meta = createMetaRepository(database)
-  const report = { ...emptyReport(), mode }
+  const report: ImportResult = { ...emptyReport(), mode, filesDamaged: 0 }
 
   const { zip } = await openArchive(archive, options)
 
@@ -163,9 +262,39 @@ export async function importBackup(
   options.onProgress?.({ stage: 'writing', ratio: 0, label: 'Записываем данные…' })
 
   if (mode === 'replace') {
-    await clearAllData(database)
+    await replaceAll(database, zip, data, options)
+    report.clientsAdded = data.clients.length
+    report.worksAdded = data.works.length
+    report.appointmentsAdded = data.appointments.length
+    report.filesAdded = data.files.length
+  } else {
+    await mergeInto(database, zip, data, options, report)
   }
 
+  // Older backups can hold active visits of clients that are in the trash.
+  await createAppointmentRepository(database).trashVisitsWithoutClient()
+
+  await meta.recordImport(nowIso())
+  logger.info(
+    'backup.import',
+    `mode=${mode} clients=+${report.clientsAdded}/~${report.clientsUpdated} ` +
+      `works=+${report.worksAdded}/~${report.worksUpdated} ` +
+      `appointments=+${report.appointmentsAdded}/~${report.appointmentsUpdated} ` +
+      `files=+${report.filesAdded}/~${report.filesUpdated} source=${preview.manifest.appVersion}`,
+  )
+
+  options.onProgress?.({ stage: 'done', ratio: 1, label: 'Импорт завершён' })
+  return report
+}
+
+/** Adds unknown rows and refreshes older ones; never deletes anything. */
+async function mergeInto(
+  database: DentoraDatabase,
+  zip: Blob,
+  data: BackupDatabase,
+  options: ImportOptions,
+  report: ImportResult,
+): Promise<void> {
   // --- clients & works -------------------------------------------------
   const localClients = await database.clients.toArray()
   const localWorks = await database.works.toArray()
@@ -237,11 +366,9 @@ export async function importBackup(
   const localFiles = await database.files.toArray()
   const fileById = new Map(localFiles.map((f) => [f.id, f]))
   const entryByPath = new Map(data.files.map((f) => [f.path, f]))
-  const wantedPaths = new Set(entryByPath.keys())
 
   let written = 0
   const totalFiles = data.files.length
-  const missing: string[] = []
 
   await readZip(
     zip,
@@ -256,20 +383,15 @@ export async function importBackup(
       if (decision === 'skip') {
         report.filesSkipped += 1
       } else {
-        const blob = new Blob([entry.bytes.slice().buffer as ArrayBuffer], {
-          type: fileEntry.mimeType || 'application/octet-stream',
-        })
-        // Thumbnails are regenerated locally rather than shipped in the
-        // archive: they are cheap to make and would bloat every backup.
-        const thumbnail = needsBytes
-          ? await generateThumbnail(blob, fileEntry.mimeType).catch(() => undefined)
-          : local?.thumbnail
+        const { blob, thumbnail } = needsBytes
+          ? await toBlob(fileEntry, entry.bytes)
+          : { blob: undefined, thumbnail: local?.thumbnail }
 
         const record = toStoredFile(fileEntry, thumbnail)
         try {
           await database.transaction('rw', [database.files, database.fileBlobs], async () => {
             await database.files.put(record)
-            if (needsBytes) await database.fileBlobs.put({ id: record.id, blob })
+            if (blob) await database.fileBlobs.put({ id: record.id, blob })
           })
         } catch (error) {
           if (isQuotaError(error)) throw new QuotaError('import_file_blob')
@@ -286,28 +408,18 @@ export async function importBackup(
         label: `Импортировано файлов: ${written} из ${totalFiles}`,
       })
     },
-    { shouldRead: (path) => wantedPaths.has(path), signal: options.signal },
+    {
+      shouldRead: (path) => entryByPath.has(path),
+      // Left in `entryByPath`, so it is counted below.
+      onDamaged: () => undefined,
+      signal: options.signal,
+    },
   )
 
-  // File records whose bytes never showed up are dropped: a record without
-  // content is worse than no record at all.
-  for (const orphan of entryByPath.values()) {
-    missing.push(orphan.id)
-    report.filesSkipped += 1
+  // Damaged or absent from the archive. The record is dropped: a file that
+  // cannot be opened is worse than no file at all.
+  if (entryByPath.size) {
+    report.filesDamaged = entryByPath.size
+    logger.warn('backup.import', `${entryByPath.size} file(s) damaged or missing in the archive`)
   }
-  if (missing.length) {
-    logger.warn('backup.import', `${missing.length} file entries had no payload in the archive`)
-  }
-
-  await meta.recordImport(nowIso())
-  logger.info(
-    'backup.import',
-    `mode=${mode} clients=+${report.clientsAdded}/~${report.clientsUpdated} ` +
-      `works=+${report.worksAdded}/~${report.worksUpdated} ` +
-      `appointments=+${report.appointmentsAdded}/~${report.appointmentsUpdated} ` +
-      `files=+${report.filesAdded}/~${report.filesUpdated} source=${preview.manifest.appVersion}`,
-  )
-
-  options.onProgress?.({ stage: 'done', ratio: 1, label: 'Импорт завершён' })
-  return report
 }

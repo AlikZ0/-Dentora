@@ -13,7 +13,10 @@ export function useGoogleSync() {
   const app = useAppStore()
   const config = useRuntimeConfig()
 
-  async function pushVisit(id: string): Promise<void> {
+  const pushVisit = (id: string) => pushVisits([id])
+
+  async function pushVisits(ids: string[]): Promise<void> {
+    if (!ids.length) return
     const settings = app.settings
     if (!googleSyncConfigured(settings)) return
     if (!navigator.onLine) return
@@ -29,15 +32,15 @@ export function useGoogleSync() {
         await connect(clientId, settings.googleEmail)
       } catch {
         toasts.warning(
-          'Визит сохранён, но Google Календарь не подключён. Настройки → Google Календарь → «Подключить».',
+          'Изменения сохранены, но Google Календарь не подключён. Настройки → Google Календарь → «Подключить».',
         )
         return
       }
     }
 
-    const result = await syncToGoogle([id])
+    const result = await syncToGoogle(ids)
     if (result.error) toasts.warning(result.error)
   }
 
-  return { pushVisit }
+  return { pushVisit, pushVisits }
 }

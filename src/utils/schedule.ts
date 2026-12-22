@@ -69,6 +69,11 @@ export function daysFromToday(day: string, from: Date = new Date()): number {
 
 const WEEKDAYS = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота']
 
+const MONTHS = [
+  'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+  'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря',
+]
+
 /** `Сегодня`, `Завтра`, `Послезавтра`, otherwise `среда, 27 августа`. */
 export function describeDay(day: string, from: Date = new Date()): string {
   const offset = daysFromToday(day, from)
@@ -79,11 +84,15 @@ export function describeDay(day: string, from: Date = new Date()): string {
 
   const date = localDateTimeToDate(`${day}T00:00`)
   if (!date) return day
-  const months = [
-    'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
-    'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря',
-  ]
-  return `${WEEKDAYS[date.getDay()]}, ${date.getDate()} ${months[date.getMonth()]}`
+  return `${WEEKDAYS[date.getDay()]}, ${date.getDate()} ${MONTHS[date.getMonth()]}`
+}
+
+/** `24 декабря, четверг`; the year is added when it is not the current one. */
+export function formatVisitDay(value: LocalDateTime, from: Date = new Date()): string {
+  const date = localDateTimeToDate(value)
+  if (!date) return value.slice(0, 10)
+  const year = date.getFullYear() === from.getFullYear() ? '' : ` ${date.getFullYear()}`
+  return `${date.getDate()} ${MONTHS[date.getMonth()]}${year}, ${WEEKDAYS[date.getDay()]}`
 }
 
 /** `через 25 минут`, `через 2 часа`, `сейчас`, `15 минут назад`. */

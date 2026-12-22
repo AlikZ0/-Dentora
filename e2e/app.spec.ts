@@ -384,3 +384,22 @@ test('uses the File System Access API to stream the backup when available', asyn
   expect(picked!.name).toMatch(/^backup_.*\.zip$/)
   expect(picked!.bytes).toBeGreaterThan(300)
 })
+
+test('a cancelled save does not count as a backup', async ({ page }) => {
+  await page.addInitScript(() => {
+    ;(window as unknown as { showSaveFilePicker: () => Promise<never> }).showSaveFilePicker = () =>
+      Promise.reject(new DOMException('cancelled', 'AbortError'))
+  })
+  await page.goto('/clients/new')
+  await page.fill('#lastName', 'Отменов')
+  await page.fill('#firstName', 'Пётр')
+  await page.getByRole('button', { name: 'Сохранить' }).click()
+  await page.waitForURL(/clients\/[0-9a-f-]{36}$/)
+
+  await page.goto('/backup?action=export')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: /Экспорт|Создать|Сохранить/ }).last().click()
+  await expect(page.getByText(/backup не создан/)).toBeVisible()
+  await expect(dialog).toBeVisible()
+  await expect(page.getByText('Сегодня backup ещё не создавался')).toBeVisible()
+})
