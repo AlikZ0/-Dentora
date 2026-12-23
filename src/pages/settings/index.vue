@@ -3,6 +3,7 @@ import { onMounted } from 'vue'
 import { useAppStore } from '~/stores/app'
 import { usePwa } from '~/composables/usePwa'
 import { useToasts } from '~/composables/useToasts'
+import AppField from '~/components/AppField.vue'
 import { formatBytes } from '~/utils/format'
 import { REMINDER_CHOICES } from '~/types/models'
 import { notificationsSupported } from '~/services/notifications/notifications'
@@ -45,6 +46,15 @@ async function toggleAppointmentNotifications(value: boolean): Promise<void> {
     }
   } catch (error) {
     toasts.error(error, 'settings.notifications')
+  }
+}
+
+async function setClinic(key: 'clinicName' | 'clinicPhone', event: Event): Promise<void> {
+  try {
+    await app.saveSettings({ [key]: (event.target as HTMLInputElement).value.trim() })
+    toasts.success('Сохранено')
+  } catch (error) {
+    toasts.error(error, 'settings.save')
   }
 }
 
@@ -146,6 +156,29 @@ onMounted(async () => {
         <span class="chevron" aria-hidden="true">&rsaquo;</span>
       </NuxtLink>
     </nav>
+
+    <section class="card stack">
+      <h2>Клиника</h2>
+      <p class="tiny muted">Шапка PDF и распечатки карточки клиента. Можно не заполнять.</p>
+      <AppField label="Название" input-id="clinicName">
+        <input
+          id="clinicName"
+          :value="app.settings.clinicName"
+          maxlength="80"
+          autocomplete="organization"
+          @change="setClinic('clinicName', $event)"
+        />
+      </AppField>
+      <AppField label="Телефон клиники" input-id="clinicPhone">
+        <input
+          id="clinicPhone"
+          :value="app.settings.clinicPhone"
+          type="tel"
+          maxlength="40"
+          @change="setClinic('clinicPhone', $event)"
+        />
+      </AppField>
+    </section>
 
     <section class="card">
       <p class="card-title">Уведомления о визитах</p>

@@ -242,6 +242,7 @@ test('visits survive export and import', async ({ page }) => {
 
   await boot(page, '/backup')
   await page.getByRole('button', { name: 'Экспортировать данные' }).click()
+  await page.getByLabel(/Без пароля/).check()
   const downloadPromise = page.waitForEvent('download')
   await page.locator('.panel').getByRole('button', { name: 'Экспортировать' }).click()
   const download = await downloadPromise
@@ -274,6 +275,7 @@ test('a stray tap beside a destructive confirmation does not abandon it', async 
 
   await boot(page, '/backup')
   await page.getByRole('button', { name: 'Экспортировать данные' }).click()
+  await page.getByLabel(/Без пароля/).check()
   const downloadPromise = page.waitForEvent('download')
   await page.locator('.panel').getByRole('button', { name: 'Экспортировать' }).click()
   const { readFileSync } = await import('node:fs')

@@ -27,7 +27,8 @@ const route = useRoute()
 // ---- export ---------------------------------------------------------------
 
 const exportDialog = ref(false)
-const usePassword = ref(false)
+// On by default: the file holds the whole patient database.
+const usePassword = ref(true)
 const password = ref('')
 const passwordRepeat = ref('')
 const exporting = ref(false)
@@ -43,7 +44,7 @@ const canExport = computed(() => {
 })
 
 function resetExportDialog(): void {
-  usePassword.value = false
+  usePassword.value = true
   password.value = ''
   passwordRepeat.value = ''
 }
@@ -316,7 +317,7 @@ onMounted(async () => {
             <input v-model="usePassword" type="radio" :value="false" name="protection" />
             <span>
               <span class="strong">Без пароля</span>
-              <span class="tiny muted">Обычный ZIP, открывается любым архиватором</span>
+              <span class="tiny muted">Обычный ZIP: все данные пациентов сможет прочитать любой, у кого окажется файл</span>
             </span>
           </label>
           <label class="option">

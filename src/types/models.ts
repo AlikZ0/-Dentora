@@ -161,6 +161,9 @@ export interface AppSettings {
   googleEmailReminders: boolean
   /** Invite the patient to the event when their e-mail is known. */
   googleInvitePatient: boolean
+  /** Printed at the top of a client's PDF and printout; both optional. */
+  clinicName: string
+  clinicPhone: string
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -175,6 +178,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   googleClientId: '',
   googleEmailReminders: true,
   googleInvitePatient: false,
+  clinicName: '',
+  clinicPhone: '',
 }
 
 /** Lead times offered in the UI. */
