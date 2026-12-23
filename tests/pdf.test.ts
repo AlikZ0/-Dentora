@@ -27,9 +27,15 @@ describe('paginate', () => {
 
 describe('clientPdfName', () => {
   it('is readable and free of characters files cannot have', () => {
-    expect(clientPdfName({ lastName: 'О/Нил:', firstName: 'Анна Мария' }, '2026-12-22')).toBe(
+    expect(clientPdfName({ lastName: 'О/Нил:', firstName: 'Анна Мария' }, false, '2026-12-22')).toBe(
       'О_Нил__Анна_Мария_2026-12-22.pdf',
     )
-    expect(clientPdfName({ lastName: '', firstName: '' }, '2026-12-22')).toBe('Клиент_2026-12-22.pdf')
+    expect(clientPdfName({ lastName: '', firstName: '' }, false, '2026-12-22')).toBe('Клиент_2026-12-22.pdf')
+  })
+
+  it('marks the full card, so it cannot be mistaken for the patient\'s copy', () => {
+    expect(clientPdfName({ lastName: 'Ли', firstName: 'Ян' }, true, '2026-12-22')).toBe(
+      'Ли_Ян_ВНУТРЕННЯЯ_2026-12-22.pdf',
+    )
   })
 })

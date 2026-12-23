@@ -385,7 +385,8 @@ test('the installed app shares a multi-page PDF, even offline', async ({ page, c
     const shared = await page.evaluate(
       () => (window as unknown as { shared: { name: string; type: string; data: string } }).shared,
     )
-    expect(shared.name).toMatch(/^Отправкин_Алекс_\d{4}-\d{2}-\d{2}\.pdf$/)
+    const mark = variant === 'Для клиента' ? '' : 'ВНУТРЕННЯЯ_'
+    expect(shared.name).toMatch(new RegExp(`^Отправкин_Алекс_${mark}\\d{4}-\\d{2}-\\d{2}\\.pdf$`))
     expect(shared.type).toBe('application/pdf')
     const bytes = Buffer.from(shared.data, 'base64')
     expect(bytes.subarray(0, 5).toString()).toBe('%PDF-')
@@ -498,5 +499,40 @@ test('the full card contains the photo itself, in its own proportions', async ({
 
     if (!expected) expect(box).toBeNull()
     else expect(box!.width / box!.height).toBeCloseTo(2, 1)
+  }
+})
+
+test('the PDF carries the clinic header and marks the doctor\'s copy', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'canShare', { value: () => false })
+  })
+  await page.goto('/settings')
+  await page.locator('#clinicName').fill('Стоматология Улыбка')
+  await page.locator('#clinicName').blur()
+  await expect(page.getByText('Сохранено')).toBeVisible()
+  await clientWithHistory(page, 2)
+  await page.getByRole('button', { name: '+ Визит' }).click()
+  await page.locator('#visitDay').fill('2099-03-05')
+  await page.getByRole('dialog').getByRole('button', { name: 'Сохранить' }).click()
+
+  // The print sheet is the same template, so its text can be read directly.
+  const sheet = page.locator('.print-sheet')
+  await expect(sheet).toContainText('Стоматология Улыбка')
+  await expect(sheet).toContainText('Ближайший визит')
+  await expect(sheet).not.toContainText('Внутренний документ')
+
+  for (const [variant, name] of [
+    ['Для клиента', /^Отправкин_Алекс_\d{4}-\d{2}-\d{2}\.pdf$/],
+    ['Полная карточка', /^Отправкин_Алекс_ВНУТРЕННЯЯ_\d{4}-\d{2}-\d{2}\.pdf$/],
+  ] as const) {
+    await page.getByRole('button', { name: 'Поделиться' }).click()
+    await page.getByRole('button', { name: variant }).click()
+    const download = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Отправить' }).click({ timeout: 30_000 })
+    const file = await download
+    expect(file.suggestedFilename()).toMatch(name)
+    if (process.env.PDF_DIR) {
+      await file.saveAs(`${process.env.PDF_DIR}/${variant === 'Для клиента' ? 'hc' : 'hf'}.pdf`)
+    }
   }
 })

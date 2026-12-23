@@ -65,7 +65,7 @@ async function build(withNotes: boolean): Promise<void> {
     await nextTick()
     const sheet = source.value?.querySelector<HTMLElement>('.sheet')
     if (!sheet) throw new Error('sheet_missing')
-    const file = await renderPdf(sheet, clientPdfName(props.client))
+    const file = await renderPdf(sheet, clientPdfName(props.client, withNotes))
     if (current === session) pdf.value = file
   } catch (error) {
     if (current === session) toasts.error(error, 'client.pdf')

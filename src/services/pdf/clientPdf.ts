@@ -11,10 +11,14 @@ const A4_HEIGHT_MM = 297
 
 export function clientPdfName(
   client: { firstName: string; lastName: string },
+  full = false,
   date: string = todayIso(),
 ): string {
   const name = sanitizeFileName(`${client.lastName} ${client.firstName}`.trim(), 'Клиент')
-  return `${name.replace(/[ .]+/g, '_').slice(0, 80)}_${date}.pdf`
+  // The two variants must be tellable apart in a list of files: only one of
+  // them may be sent to the patient.
+  const mark = full ? '_ВНУТРЕННЯЯ' : ''
+  return `${name.replace(/[ .]+/g, '_').slice(0, 80)}${mark}_${date}.pdf`
 }
 
 /** Every style rule already in force on this page, as one stylesheet. */
@@ -103,6 +107,14 @@ export async function renderPdf(sheet: HTMLElement, fileName: string): Promise<F
       )
       // Frees the bitmap right away; iOS caps the total canvas memory.
       canvas.width = canvas.height = 0
+    }
+
+    // Digits only: jsPDF's built-in font has no Cyrillic.
+    pdf.setFontSize(9)
+    pdf.setTextColor(120)
+    for (let page = 1; page <= slices.length; page++) {
+      pdf.setPage(page)
+      pdf.text(`${page} / ${slices.length}`, A4_WIDTH_MM / 2, A4_HEIGHT_MM - 6, { align: 'center' })
     }
 
     return new File([pdf.output('blob')], fileName, { type: 'application/pdf' })

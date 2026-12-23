@@ -316,7 +316,7 @@ onMounted(async () => {
             <input v-model="usePassword" type="radio" :value="false" name="protection" />
             <span>
               <span class="strong">Без пароля</span>
-              <span class="tiny muted">Обычный ZIP, открывается любым архиватором</span>
+              <span class="tiny muted">Обычный ZIP: все данные пациентов сможет прочитать любой, у кого окажется файл</span>
             </span>
           </label>
           <label class="option">

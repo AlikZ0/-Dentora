@@ -149,6 +149,7 @@ test('export -> wipe -> import restores clients, works and file bytes', async ({
   // --- export ---
   await page.goto('/backup')
   await page.getByRole('button', { name: 'Экспортировать данные' }).click()
+  await page.getByLabel(/Без пароля/).check()
   const downloadPromise = page.waitForEvent('download')
   await page.locator('.panel').getByRole('button', { name: 'Экспортировать' }).click()
   const download = await downloadPromise
@@ -217,6 +218,7 @@ test('merge does not duplicate when the same backup is imported twice', async ({
 
   await page.goto('/backup')
   await page.getByRole('button', { name: 'Экспортировать данные' }).click()
+  await page.getByLabel(/Без пароля/).check()
   const downloadPromise = page.waitForEvent('download')
   await page.locator('.panel').getByRole('button', { name: 'Экспортировать' }).click()
   const archive = readFileSync((await (await downloadPromise).path())!)
@@ -247,6 +249,7 @@ test('an encrypted backup requires the right password', async ({ page }) => {
 
   await page.goto('/backup')
   await page.getByRole('button', { name: 'Экспортировать данные' }).click()
+  await page.getByLabel(/Без пароля/).check()
   await page.getByText('Защитить паролем').click()
   await page.locator('#exportPassword').fill('очень-длинный-пароль')
   await page.locator('#exportPasswordRepeat').fill('очень-длинный-пароль')
@@ -373,6 +376,7 @@ test('uses the File System Access API to stream the backup when available', asyn
 
   await page.goto('/backup')
   await page.getByRole('button', { name: 'Экспортировать данные' }).click()
+  await page.getByLabel(/Без пароля/).check()
   await page.locator('.panel').getByRole('button', { name: 'Экспортировать' }).click()
   await expect(page.locator('.toast-message', { hasText: /Backup готов/ })).toBeVisible()
 
@@ -397,6 +401,7 @@ test('a cancelled save does not count as a backup', async ({ page }) => {
   await page.waitForURL(/clients\/[0-9a-f-]{36}$/)
 
   await page.goto('/backup?action=export')
+  await page.getByLabel(/Без пароля/).check()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: /Экспорт|Создать|Сохранить/ }).last().click()
   await expect(page.getByText(/backup не создан/)).toBeVisible()
