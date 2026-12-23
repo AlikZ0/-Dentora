@@ -27,8 +27,7 @@ const route = useRoute()
 // ---- export ---------------------------------------------------------------
 
 const exportDialog = ref(false)
-// On by default: the file holds the whole patient database.
-const usePassword = ref(true)
+const usePassword = ref(false)
 const password = ref('')
 const passwordRepeat = ref('')
 const exporting = ref(false)
@@ -44,7 +43,7 @@ const canExport = computed(() => {
 })
 
 function resetExportDialog(): void {
-  usePassword.value = true
+  usePassword.value = false
   password.value = ''
   passwordRepeat.value = ''
 }
